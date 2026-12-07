@@ -9,6 +9,20 @@ from my_coding_agent.paths import AgentPaths
 from my_coding_agent.permissions import PermissionGate, PermissionMode, PermissionRequest
 from my_coding_agent.prompt import build_default_coding_prompt
 from my_coding_agent.settings import CompactionSettings, Settings, load_settings, save_settings
+from my_coding_agent.skill_evolver import (
+    DirtyWorkingTreeError,
+    FinalizeResult,
+    GitExecutionError,
+    InitResult,
+    ProtectedBranchError,
+    RepoNotInitializedError,
+    RevertResult,
+    SkillEvolveError,
+    SkillGitEvolver,
+    SkillValidationError,
+    StageResult,
+    make_skill_evolve_tool,
+)
 from my_coding_agent.tools import (
     EditBlock,
     build_coding_tools,
@@ -49,4 +63,16 @@ __all__ = [
     "PermissionGate",
     "PermissionRequest",
     "PermissionMode",
+    "SkillGitEvolver",
+    "make_skill_evolve_tool",
+    "SkillEvolveError",
+    "DirtyWorkingTreeError",
+    "ProtectedBranchError",
+    "RepoNotInitializedError",
+    "SkillValidationError",
+    "GitExecutionError",
+    "InitResult",
+    "StageResult",
+    "FinalizeResult",
+    "RevertResult",
 ]

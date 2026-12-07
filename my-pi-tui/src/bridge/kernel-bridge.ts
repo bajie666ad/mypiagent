@@ -185,6 +185,16 @@ export class KernelBridge {
     return this.call<RpcResponseData>("settings_set", { key, value });
   }
 
+  public async reloadResources(): Promise<RpcResponseData> {
+    return this.call<RpcResponseData>("resource_reload", {});
+  }
+
+  public async skillEvolve(
+    params: Record<string, unknown> = {},
+  ): Promise<RpcResponseData> {
+    return this.call<RpcResponseData>("skill_evolve", params);
+  }
+
   public subscribe(
     listener: (event: StandardSessionEvent) => void,
   ): () => void {

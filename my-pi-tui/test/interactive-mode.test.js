@@ -831,5 +831,69 @@ test("InteractiveMode handles auto_retry_start and auto_retry_end lifecycle", as
   assert.ok(!renderedSuccess.includes("重试中 (1/3)"), "Retry status indicator cleared on recovery");
 });
 
+test("InteractiveMode /evolve slash command dispatches skill_evolve and refreshes resources", async () => {
+  const calls = [];
+  const fakeClient = {
+    request: async (method, params) => {
+      calls.push({ method, params });
+      if (method === "skill_evolve" && params.action === "merge") {
+        return {
+          status: "ok",
+          action: "merged",
+          branch: "evolve/skill-20261203-190000",
+          merge_commit: "a1b2c3d",
+          reload_summary: "Reloaded 2 skills",
+          resources: {
+            context: [],
+            skills: ["api-debug", "code-review"],
+            prompts: [],
+            extensions: [],
+            agents: [],
+          },
+        };
+      }
+      if (method === "skill_evolve" && params.action === "revert") {
+        return {
+          status: "ok",
+          reverted_commit: params.commit_hash,
+          revert_commit: "f6e5d4c",
+          reload_summary: "Reloaded 1 skill",
+          resources: {
+            context: [],
+            skills: ["code-review"],
+            prompts: [],
+            extensions: [],
+            agents: [],
+          },
+        };
+      }
+      return { status: "ok", initialized: true, skills_dir: "/tmp/skills", branch: "main", dirty: false };
+    },
+    on: () => {},
+  };
+  const bridge = new KernelBridge(fakeClient);
+  bridge.subscribe = () => () => {};
+  const mode = new InteractiveMode(bridge);
+
+  await mode.handleUserInput("/evolve status");
+  assert.equal(calls.at(-1).method, "skill_evolve");
+  assert.deepEqual(calls.at(-1).params, { action: "status" });
+
+  await mode.handleUserInput("/evolve merge evolve/skill-20261203-190000");
+  assert.equal(calls.at(-1).method, "skill_evolve");
+  assert.deepEqual(calls.at(-1).params, {
+    action: "merge",
+    branch: "evolve/skill-20261203-190000",
+  });
+
+  await mode.handleUserInput("/evolve revert a1b2c3d");
+  assert.equal(calls.at(-1).method, "skill_evolve");
+  assert.deepEqual(calls.at(-1).params, {
+    action: "revert",
+    commit_hash: "a1b2c3d",
+  });
+});
+
+
 
 

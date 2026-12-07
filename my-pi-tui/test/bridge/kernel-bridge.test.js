@@ -142,6 +142,14 @@ test("KernelBridge proxies thinking, auth, and settings operations", async () =>
   await bridge.setSetting("autoCompact", true);
   assert.equal(mockCalls[4].method, "settings_set");
   assert.deepEqual(mockCalls[4].params, { key: "autoCompact", value: true });
+
+  await bridge.reloadResources();
+  assert.equal(mockCalls[5].method, "resource_reload");
+  assert.deepEqual(mockCalls[5].params, {});
+
+  await bridge.skillEvolve({ action: "status" });
+  assert.equal(mockCalls[6].method, "skill_evolve");
+  assert.deepEqual(mockCalls[6].params, { action: "status" });
 });
 
 test("KernelBridge supports client with sendRequest instead of request", async () => {

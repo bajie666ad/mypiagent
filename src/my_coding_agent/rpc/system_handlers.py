@@ -17,6 +17,7 @@ from my_coding_agent.prompt import build_default_coding_prompt
 from my_coding_agent.resource_scanner import get_all_skill_dirs, scan_loaded_resources
 from my_coding_agent.rpc.decorators import require_agent
 from my_coding_agent.settings import load_settings, save_settings
+from my_coding_agent.skill_evolver import SkillEvolveError, SkillGitEvolver
 from my_coding_agent.tracer import export_debug_dump
 
 
@@ -102,7 +103,8 @@ class SystemRpcMixin:
             },
         )
 
-    def _handle_resource_reload(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+    def _reload_resources_payload(self) -> dict[str, Any]:
+        """执行全量资源热重载（settings、auth、LLM、skills、subagents、system prompt）并返回状态快照。"""
         paths = self.paths or AgentPaths()
         workspace_path = Path(self.agent.workspace if self.agent else ".").resolve()
 
@@ -178,17 +180,133 @@ class SystemRpcMixin:
             f"Reloaded settings, project context, {skill_count} skills, "
             f"{subagent_count} subagents, and {template_count} prompt templates."
         )
-        return self.send_response(
-            req_id,
-            result={
-                "status": "ok",
-                "summary": summary,
-                "skills_count": skill_count,
-                "subagents_count": subagent_count,
-                "templates_count": template_count,
-                "resources": resources,
-            },
+        return {
+            "status": "ok",
+            "summary": summary,
+            "skills_count": skill_count,
+            "subagents_count": subagent_count,
+            "templates_count": template_count,
+            "resources": resources,
+        }
+
+    def _handle_resource_reload(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        return self.send_response(req_id, result=self._reload_resources_payload())
+
+    async def _handle_skill_evolve(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """管理全局或指定 skills 目录的 Git 分支演进流水线，并在合并/回滚后自动触发热重载闭环。"""
+        paths = self.paths or AgentPaths()
+        workspace_path = Path(self.agent.workspace if self.agent else ".").resolve()
+
+        raw_skills_dir = params.get("skills_dir")
+        scope = str(params.get("scope", "global")).strip().lower()
+        if raw_skills_dir:
+            target_skills_dir = Path(str(raw_skills_dir)).expanduser().resolve()
+        elif scope == "project":
+            target_skills_dir = paths.project_skills_dir(workspace_path)
+        else:
+            target_skills_dir = paths.skills_dir
+
+        action = str(params.get("action", "status")).strip().lower()
+        last_reload_payload: dict[str, Any] | None = None
+
+        def _on_reload() -> dict[str, Any]:
+            nonlocal last_reload_payload
+            last_reload_payload = self._reload_resources_payload()
+            return last_reload_payload
+
+        evolver = SkillGitEvolver(
+            skills_dir=target_skills_dir,
+            paths=paths,
+            reload_callback=_on_reload,
         )
+
+        def _dispatch_sync() -> dict[str, Any]:
+            if action == "init":
+                return {"status": "ok", **evolver.init_repo().to_dict()}
+            if action == "status":
+                return {"status": "ok", **evolver.status_summary()}
+            if action == "propose":
+                skill_dir = str(params.get("skill_dir") or params.get("skill") or "").strip()
+                content = params.get("content")
+                if not skill_dir or content is None:
+                    raise ValueError("Both 'skill_dir' and 'content' are required for action='propose'.")
+                staged = evolver.propose_update(
+                    skill_dir,
+                    str(content),
+                    commit_message=params.get("commit_message"),
+                )
+                return {"status": "ok", **staged.to_dict()}
+            if action == "diff":
+                branch = params.get("branch")
+                return {
+                    "status": "ok",
+                    "skills_dir": str(target_skills_dir),
+                    "branch": branch or evolver.current_branch(),
+                    "diff": evolver.diff_main(branch),
+                }
+            if action == "merge":
+                fin = evolver.merge_update(params.get("branch"))
+                return {"status": "ok", **fin.to_dict()}
+            if action == "discard":
+                fin = evolver.discard_update(params.get("branch"))
+                return {"status": "ok", **fin.to_dict()}
+            if action in {"evolve", "run"}:
+                skill_dir = str(params.get("skill_dir") or params.get("skill") or "").strip()
+                content = params.get("content")
+                if not skill_dir or content is None:
+                    raise ValueError("Both 'skill_dir' and 'content' are required for action='evolve'.")
+                verify_cmd = params.get("verify_cmd")
+                passed = params.get("passed")
+                if passed is not None:
+                    passed = bool(passed)
+                elif verify_cmd is None:
+                    passed = True
+                fin = evolver.evolve_skill(
+                    skill_dir,
+                    str(content),
+                    passed=passed,
+                    verifier=verify_cmd,
+                    auto_init=bool(params.get("auto_init", False)),
+                    commit_message=params.get("commit_message"),
+                )
+                return {"status": "ok", **fin.to_dict()}
+            if action == "log":
+                limit = int(params.get("limit", 5))
+                return {
+                    "status": "ok",
+                    "skills_dir": str(target_skills_dir),
+                    "commits": [c.to_dict() for c in evolver.recent_commits(limit=limit)],
+                }
+            if action == "revert":
+                commit_hash = str(params.get("commit_hash") or params.get("commit") or "").strip()
+                if not commit_hash:
+                    raise ValueError("'commit_hash' is required for action='revert'.")
+                rev = evolver.revert_merge(commit_hash)
+                return {"status": "ok", **rev.to_dict()}
+            raise ValueError(
+                f"Unknown skill_evolve action '{action}'. "
+                "Supported: init, status, propose, diff, merge, discard, evolve, log, revert."
+            )
+
+        try:
+            result = await asyncio.to_thread(_dispatch_sync)
+            if last_reload_payload is not None:
+                result["resources"] = last_reload_payload.get("resources", {})
+            return self.send_response(req_id, result=result)
+        except ValueError as exc:
+            return self.send_response(
+                req_id,
+                error={"code": -32602, "message": str(exc)},
+            )
+        except SkillEvolveError as exc:
+            return self.send_response(
+                req_id,
+                error={
+                    "code": -32010,
+                    "message": str(exc),
+                    "data": {"error_type": type(exc).__name__},
+                },
+            )
 
     def _handle_settings_get(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         paths = self.paths or AgentPaths()

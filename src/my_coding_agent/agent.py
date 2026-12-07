@@ -13,8 +13,9 @@ from my_agent_core import Agent  # pyright: ignore[reportMissingImports]
 from my_agent_core.events import Event  # pyright: ignore[reportMissingImports]
 from my_agent_core.hooks import HookResult, ToolCallHook, UserInputHook  # pyright: ignore[reportMissingImports]
 from my_agent_core.session import Session  # pyright: ignore[reportMissingImports]
+from my_agent_core.skills import SkillManager  # pyright: ignore[reportMissingImports]
 from my_agent_core.tools import Tool, make_codemode_tool  # pyright: ignore[reportMissingImports]
-from my_agent_llm import MessageContent
+from my_agent_llm import Message, MessageContent
 
 from my_coding_agent.file_reference import FileReferenceParser
 from my_coding_agent.mcp import MCPClientManager
@@ -23,7 +24,9 @@ from my_coding_agent.mutation_queue import FileMutationQueue
 from my_coding_agent.paths import AgentPaths
 from my_coding_agent.permissions import PermissionGate
 from my_coding_agent.prompt import build_default_coding_prompt
+from my_coding_agent.resource_scanner import get_all_skill_dirs
 from my_coding_agent.settings import Settings, load_settings
+from my_coding_agent.skill_evolver import make_skill_evolve_tool
 from my_coding_agent.tools import build_coding_tools
 
 logger = logging.getLogger(__name__)
@@ -44,10 +47,14 @@ class CodingAgent:
         extra_tools: list[Tool] | tuple[Tool, ...] = (),
         permission_gate: PermissionGate | None = None,
         auto_load_mcp: bool = True,
+        enable_skill_evolve: bool = True,
+        paths: AgentPaths | None = None,
         settings: Settings | None = None,
         **kw,
     ):
         self.workspace = Path(workspace).resolve()
+        self.paths = paths
+        self._configured_skill_dirs = kw.get("skill_dirs")
         self.mutation_queue = FileMutationQueue()
         self._permission_gate = permission_gate
         self.auto_load_mcp = auto_load_mcp
@@ -60,13 +67,22 @@ class CodingAgent:
         if isinstance(session, (str, Path)):
             session = Session(path=Path(session), cwd=str(self.workspace))
 
-        # 1. 预先装配 7 大编码专属工具并与额外工具合并
+        # 1. 预先装配 7 大编码专属工具、Skill 自演进工具并与额外工具合并
         coding_tools = build_coding_tools(
             self.workspace,
             mutation_queue=self.mutation_queue,
             background_runner=lambda: getattr(self.agent, "background_runner", None),
         )
-        all_tools = [*extra_tools, *coding_tools]
+        builtin_agent_tools: list[Tool] = []
+        if enable_skill_evolve and not any(t.name == "skill_evolve" for t in extra_tools):
+            builtin_agent_tools.append(
+                make_skill_evolve_tool(
+                    workspace=self.workspace,
+                    paths=self.paths,
+                    reload_callback=self.reload_skills,
+                )
+            )
+        all_tools = [*extra_tools, *coding_tools, *builtin_agent_tools]
 
         # 2. 自动生成或应用系统提示词（全量融合所有激活工具）
         global_agents = (
@@ -255,6 +271,50 @@ class CodingAgent:
     @system_prompt.setter
     def system_prompt(self, value: str | None) -> None:
         self.agent._system_prompt = value
+
+    def reload_skills(self, paths: AgentPaths | None = None) -> dict[str, Any]:
+        """原地热重载全局与项目级 Skills 清单，并同步刷新首条 System Message（生效闭环）。"""
+        effective_paths = paths or self.paths or AgentPaths()
+        if self._configured_skill_dirs is not None and len(self._configured_skill_dirs) == 0:
+            merged_dirs: list[Path] = []
+        else:
+            merged_dirs = list(get_all_skill_dirs(self.workspace, effective_paths))
+            seen = {str(d.resolve()) for d in merged_dirs}
+            if self._configured_skill_dirs:
+                for raw in self._configured_skill_dirs:
+                    p = Path(raw).resolve()
+                    if p.is_dir() and str(p) not in seen:
+                        seen.add(str(p))
+                        merged_dirs.append(p)
+
+        extra_dirs = self.agent.plugin_manager.get_skill_dirs() if hasattr(self.agent, "plugin_manager") else None
+        skill_mgr = SkillManager(dirs=merged_dirs, extra_dirs=extra_dirs)
+        self.agent.skill_manager = skill_mgr
+
+        mem_store = getattr(self.agent, "memory_store", None)
+        mem_prompt = (
+            mem_store.format_all_for_system_prompt()
+            if mem_store is not None and hasattr(mem_store, "format_all_for_system_prompt")
+            else None
+        )
+        skill_prompt = skill_mgr.format_prompt()
+        subagent_mgr = getattr(self.agent, "subagent_manager", None)
+        subagent_prompt = subagent_mgr.format_prompt() if subagent_mgr is not None else ""
+        parts = [p for p in (self.agent.system_prompt, skill_prompt, subagent_prompt, mem_prompt) if p]
+        new_sys_content = "\n\n".join(parts)
+
+        if self.agent.messages and self.agent.messages[0].role == "system":
+            self.agent.messages[0] = Message(role="system", content=new_sys_content)
+        elif parts:
+            self.agent.messages.insert(0, Message(role="system", content=new_sys_content))
+
+        skill_names = sorted(skill_mgr.skills.keys())
+        return {
+            "status": "ok",
+            "skills_count": len(skill_names),
+            "skills": skill_names,
+            "summary": f"Reloaded {len(skill_names)} skills into active context.",
+        }
 
     async def ensure_mcp_loaded(self) -> None:
         """按需自动扫描并加载工作区 .mcp.json 配置的 MCP 服务与工具。"""

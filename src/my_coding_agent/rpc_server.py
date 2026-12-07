@@ -225,6 +225,7 @@ class RpcServer(SessionRpcMixin, ModelRpcMixin, SystemRpcMixin):
             session=target_session,
             permission_gate=gate,
             skill_dirs=skill_dirs,
+            paths=paths,
             settings=settings,
         )
 
@@ -472,6 +473,7 @@ class RpcServer(SessionRpcMixin, ModelRpcMixin, SystemRpcMixin):
             "thinking_set": self._handle_thinking_set,
             "auth_logout": self._handle_auth_logout,
             "resource_reload": self._handle_resource_reload,
+            "skill_evolve": self._handle_skill_evolve,
             "settings_get": self._handle_settings_get,
             "settings_set": self._handle_settings_set,
             "trust_set": self._handle_trust_set,

@@ -83,6 +83,11 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommand[] = [
   { name: "hotkeys", description: "查看常用终端快捷键完整操作说明" },
   { name: "reload", description: "热重载系统指导文件、技能、子代理与提示词" },
   {
+    name: "evolve",
+    description: "管理全局 Skills 仓库 Git 自动演进、审核合并与紧急回滚",
+    argumentHint: "[init|status|diff|merge|discard|log|revert]",
+  },
+  {
     name: "trust",
     description: "管理当前工作区脚本/命令安全信任状态",
     argumentHint: "[true/false]",
@@ -403,6 +408,127 @@ async function handleReload(mode: SlashCommandContext): Promise<void> {
   mode.appendSystemNotice(`✓ 资源重载完成: ${res?.summary || ""}`);
 }
 
+async function handleEvolve(mode: SlashCommandContext, args: string): Promise<void> {
+  const tokens = args.trim() ? args.trim().split(/\s+/) : [];
+  const sub = (tokens[0] || "status").toLowerCase();
+  const rest = tokens.slice(1);
+
+  const callEvolve = async (params: Record<string, unknown>): Promise<any> => {
+    if (typeof (mode.bridge as any).skillEvolve === "function") {
+      return (mode.bridge as any).skillEvolve(params);
+    }
+    const client = (mode.bridge as any).client;
+    return (
+      (await client?.request?.("skill_evolve", params)) ??
+      (await client?.sendRequest?.("skill_evolve", params))
+    );
+  };
+
+  if (sub === "help") {
+    mode.appendSystemNotice(
+      [
+        "Skill Git 自动演进命令用法 (/evolve):",
+        "  /evolve status             - 查看全局 skills 仓库状态与待决 evolve/* 分支",
+        "  /evolve init               - 首次初始化全局 skills Git 仓库 (main + .gitignore)",
+        "  /evolve diff [branch]      - 查看候选 evolve/* 分支相对 main 的差异",
+        "  /evolve merge [branch]     - 验证通过：--no-ff 合并上线、清理分支并自动 /reload",
+        "  /evolve discard [branch]   - 验证失败：切回 main 并强制删除候选临时分支",
+        "  /evolve log [n]            - 查看最近提交记录 (标记可回滚的合并提交)",
+        "  /evolve revert <hash>      - 紧急回滚合并提交 (git revert -m 1) 并自动 /reload",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  if (sub === "init") {
+    const res = await callEvolve({ action: "init" });
+    const note = res?.already_initialized
+      ? `✓ Skills 仓库已初始化 (${res.skills_dir} @ ${res.branch} ${res.commit})`
+      : `✓ Skills 仓库首次初始化完成 (${res?.skills_dir} @ ${res?.branch} ${res?.commit})`;
+    mode.appendSystemNotice(note);
+    return;
+  }
+
+  if (sub === "status") {
+    const res = await callEvolve({ action: "status" });
+    if (!res?.initialized) {
+      mode.appendSystemNotice(
+        `Skills 目录尚未建立 Git 基线: ${res?.skills_dir || ""}\n可执行 /evolve init 完成首次初始化。`,
+      );
+      return;
+    }
+    const lines = [
+      `Skills Git 仓库状态 (${res.skills_dir}):`,
+      `  当前分支: ${res.branch || "(detached)"} @ ${res.head || ""}`,
+      `  工作区状态: ${res.dirty ? `脏 (${(res.dirty_files || []).length} 项未提交改动 —— 自动演进将遇脏即停)` : "干净 (Clean)"}`,
+    ];
+    if (Array.isArray(res.evolve_branches) && res.evolve_branches.length > 0) {
+      lines.push(`  待验证分支: ${res.evolve_branches.join(", ")}`);
+    }
+    mode.appendSystemNotice(lines.join("\n"));
+    return;
+  }
+
+  if (sub === "diff") {
+    const res = await callEvolve({ action: "diff", branch: rest[0] });
+    const diffText = (res?.diff || "").trim();
+    mode.appendSystemNotice(
+      diffText ? `候选分支 (${res?.branch}) 差异:\n${diffText}` : `候选分支 (${res?.branch || "main"}) 相对 main 无差异。`,
+    );
+    return;
+  }
+
+  if (sub === "merge") {
+    const res = await callEvolve({ action: "merge", branch: rest[0] });
+    if (res?.resources) {
+      mode.updateResources(res.resources);
+    }
+    mode.appendSystemNotice(
+      `✓ 已合并分支 ${res?.branch} -> main (${res?.merge_commit || ""})，并自动完成资源热重载: ${res?.reload_summary || "OK"}`,
+    );
+    return;
+  }
+
+  if (sub === "discard") {
+    const res = await callEvolve({ action: "discard", branch: rest[0] });
+    mode.appendSystemNotice(`✓ 已丢弃候选分支 ${res?.branch}，工作区已安全恢复至 ${res?.active_branch || "main"}。`);
+    return;
+  }
+
+  if (sub === "log") {
+    const limit = rest[0] ? Number.parseInt(rest[0], 10) || 5 : 5;
+    const res = await callEvolve({ action: "log", limit });
+    const commits = Array.isArray(res?.commits) ? res.commits : [];
+    if (commits.length === 0) {
+      mode.appendSystemNotice("暂无 Git 提交记录。");
+      return;
+    }
+    const lines = commits.map(
+      (c: any) => `  ${c.hash}  ${c.subject}${c.is_merge ? "  [merge]" : ""}`,
+    );
+    mode.appendSystemNotice(`最近 ${commits.length} 条提交记录:\n${lines.join("\n")}`);
+    return;
+  }
+
+  if (sub === "revert") {
+    const commitHash = rest[0];
+    if (!commitHash) {
+      mode.appendErrorMessage("请提供要回滚的合并提交 Hash，用法: /evolve revert <commit-hash>（可先用 /evolve log 查看）");
+      return;
+    }
+    const res = await callEvolve({ action: "revert", commit_hash: commitHash });
+    if (res?.resources) {
+      mode.updateResources(res.resources);
+    }
+    mode.appendSystemNotice(
+      `✓ 已紧急回滚合并提交 ${res?.reverted_commit} (生成撤销提交 ${res?.revert_commit})，并自动完成资源热重载: ${res?.reload_summary || "OK"}`,
+    );
+    return;
+  }
+
+  mode.appendErrorMessage(`未知子命令 "/evolve ${sub}"，输入 /evolve help 查看说明。`);
+}
+
 async function handleTrust(mode: SlashCommandContext, args: string): Promise<void> {
   const res: any =
     (await (mode.bridge as any).setTrust?.(args === "true")) ??
@@ -525,6 +651,7 @@ const COMMAND_DISPATCH: Record<string, SlashCommandHandler> = {
   fork: handleFork,
   branch: handleFork, // branch 别名映射至 fork
   reload: handleReload,
+  evolve: handleEvolve,
   trust: handleTrust,
   quota: handleQuota,
   debug: handleDebug,
