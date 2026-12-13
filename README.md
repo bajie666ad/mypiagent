@@ -57,6 +57,32 @@
 
 > **Original author**: [zxj (@zxj-2023)](https://github.com/zxj-2023) · **Original repository**: [zxj-2023/my-pi-agent](https://github.com/zxj-2023/my-pi-agent) · **License**: MIT, Copyright (c) 2026 zxj.
 
+---
+
+## 🧬 本仓库新增特性：Skill Git 安全演进引擎 (`skill_evolve` / `/evolve`)
+
+在原项目基础上，本仓库新增了面向 Agent 自我迭代与经验沉淀的 **Skill 自动演进系统**（[`src/my_coding_agent/skill_evolver.py`](src/my_coding_agent/skill_evolver.py)），让 Agent 在完成复杂任务后，可以将流程与经验安全地沉淀为可复用的 `SKILL.md` 并立即生效，同时彻底避免误改或污染主分支。
+
+### 它是如何实现的？（底层依赖与调用链）
+
+它**不引入任何外部重型框架**，底层直接调用操作系统里的 **`git` 命令行**（通过 Python `subprocess.run`）以及项目自身的 **Skill 解析与热重载机制**（`parse_frontmatter` + `SkillManager`）：
+
+1. **把 Skills 目录当成一个独立 Git 仓库管理**：默认管理 `~/.my-pi-agent/skills/`（也支持项目级 `.my-pi-agent/skills/`），底层自动执行 `git init`、`git status --porcelain`、`git checkout -b evolve/skill-<时间戳>`、`git commit`、`git merge --no-ff`、`git branch -D`、`git revert -m 1` 等标准 Git 命令。
+2. **三条安全红线**：
+   - **严禁直写 `main`**：所有 Skill 修改必须先切到 `evolve/*` 临时分支完成，绝不直接覆写主分支；
+   - **遇脏即停**：写入前先检查 `git status --porcelain`，若检测到你手动修改过但未提交的文件，立即中止，防止覆盖人工改动；
+   - **格式守门 + 生效闭环**：写入前校验目录名和 `SKILL.md` 的 YAML Frontmatter（必须含合法 `description`）；合并或回滚后自动触发 `reload_skills`（等同 `/reload`），当场刷新当前会话的 Skills 与 System Prompt，无需重启终端。
+3. **双入口协作（自然语言沉淀 + `/evolve` 命令管控）**：
+   - **Agent 内置工具 `skill_evolve`**：注册在 `CodingAgent` 中，对话时直接告诉 Agent *“把上面的流程总结成一个 skill 沉淀下来”*，模型会自动调用 `skill_evolve` 完成建分支、写文件、校验、合并与热重载（也可要求只 `propose` 先不合并）。
+   - **TUI 斜杠命令 `/evolve`**：通过 JSON-RPC 桥接后端，供用户随时手动检查与回滚：
+     - `/evolve init` — 初始化 skills Git 基线（`main` + `.gitignore`）
+     - `/evolve status` — 查看仓库是否干净及待审核的 `evolve/*` 分支
+     - `/evolve diff [branch]` — 查看候选分支相对 `main` 的改动
+     - `/evolve merge [branch]` / `/evolve discard [branch]` — 审核通过合并上线（自动重载）或直接丢弃
+     - `/evolve log [n]` / `/evolve revert <hash>` — 查看合并记录或一键回滚并自动重载
+
+---
+
 ## 💡 为什么从零实现
 
 市面上的 Python agent 框架很难找到称心的：要么完全依赖 AI 搭建，结构与实现冗杂、难以阅读；要么来自 TypeScript 生态，Python 实现偏少；而选择 Python 的大多直接套 langchain / langgraph——框架成了黑盒，底层原理与设计取舍都来不及亲自验证。

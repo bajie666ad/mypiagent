@@ -167,3 +167,31 @@ def test_resolve_initial_llm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert llm.config.model == "gpt-4o"
     assert llm.config.provider == "openai"
     assert llm.config.api_key == "sk-init-key"
+
+
+def test_resolve_initial_llm_keeps_configured_model_case_insensitive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回归：settings.defaultModel 为大小写混合的真实模型 ID（DeepSeek-V4.1-Flash）时，
+
+    不得因大小写敏感的 "deepseek" 子串匹配失败而回落到硬编码的 deepseek-chat。
+    """
+    custom_home = tmp_path / "home"
+    monkeypatch.setenv("MY_AGENT_HOME", str(custom_home))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds-key")
+    paths = AgentPaths()
+    auth_mgr = AuthManager(auth_path=paths.auth_path)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    settings = Settings(default_model="DeepSeek-V4.1-Flash", default_provider="deepseek")
+    llm = resolve_initial_llm(
+        workspace_path=work,
+        explicit_model=None,
+        settings=settings,
+        auth_mgr=auth_mgr,
+    )
+    assert llm is not None
+    assert llm.config.provider == "deepseek"
+    assert llm.config.model == "DeepSeek-V4.1-Flash"

@@ -93,15 +93,17 @@ def discover_deepseek_models_remote(
             m_id = item.get("id")
             if not m_id:
                 continue
-            ctx = 1000000 if ("v4" in m_id or "flash" in m_id) else 64000
+            # 大小写不敏感匹配，避免 DeepSeek-V4.1-Flash 被误判为 64k 窗口
+            m_lower = m_id.lower()
+            ctx = 1000000 if ("v4" in m_lower or "flash" in m_lower) else 64000
             name = m_id
-            if m_id == "deepseek-chat":
+            if m_lower == "deepseek-chat":
                 name = "DeepSeek-V3"
-            elif m_id == "deepseek-reasoner":
+            elif m_lower == "deepseek-reasoner":
                 name = "DeepSeek-R1"
-            elif m_id == "deepseek-flash":
+            elif m_lower == "deepseek-flash":
                 name = "DeepSeek-Flash"
-            elif m_id == "deepseek-v4-pro":
+            elif m_lower == "deepseek-v4-pro":
                 name = "DeepSeek-V4 Pro"
 
             models.append(
@@ -544,37 +546,41 @@ def resolve_initial_llm(
     """根据启动参数、工作区配置与凭证中心探测构造底层 LLM 客户端。"""
     model_name = explicit_model or settings.default_model
     provider = None
+    # 模型 ID 大小写不敏感匹配（如 DeepSeek-V4.1-Flash / GPT-4o / Claude-3-5-Sonnet）
+    lowered = (model_name or "").lower()
     if model_name and "/" in model_name:
         provider, model_name = model_name.split("/", 1)
-    elif model_name and model_name.startswith("gemini-"):
+    elif lowered.startswith("gemini-"):
         provider = "antigravity"
-    elif model_name and ("deepseek" in model_name):
+    elif "deepseek" in lowered:
         has_deepseek_cred = bool(os.environ.get("DEEPSEEK_API_KEY") or auth_mgr.get_credential("deepseek"))
         provider = "deepseek" if has_deepseek_cred else ("openai" if explicit_model else None)
-    elif model_name and ("gpt-" in model_name or "o1" in model_name or "o3" in model_name):
+    elif "gpt-" in lowered or "o1" in lowered or "o3" in lowered:
         provider = "openai"
-    elif model_name and ("claude-" in model_name):
+    elif "claude-" in lowered:
         provider = "anthropic"
 
     api_key = None
     base_url = None
     if not provider:
+        # 未显式指定模型时，按可用凭证挑选提供商并回落默认模型；
+        # 已配置的模型名（settings.defaultModel）必须保留，不得被硬编码默认值覆盖。
         if os.environ.get("OPENAI_API_KEY") or auth_mgr.get_credential("openai"):
             provider = "openai"
-            model_name = explicit_model or os.environ.get("OPENAI_MODEL") or "gpt-4o"
+            model_name = model_name or explicit_model or os.environ.get("OPENAI_MODEL") or "gpt-4o"
         elif os.environ.get("DEEPSEEK_API_KEY") or auth_mgr.get_credential("deepseek"):
             provider = "deepseek"
-            model_name = explicit_model or os.environ.get("DEEPSEEK_MODEL") or "deepseek-chat"
+            model_name = model_name or explicit_model or os.environ.get("DEEPSEEK_MODEL") or "deepseek-chat"
         elif os.environ.get("ANTHROPIC_API_KEY") or auth_mgr.get_credential("anthropic"):
             provider = "anthropic"
-            model_name = explicit_model or os.environ.get("ANTHROPIC_MODEL") or "claude-3-5-sonnet-20241022"
+            model_name = model_name or explicit_model or os.environ.get("ANTHROPIC_MODEL") or "claude-3-5-sonnet-20241022"
         else:
             from my_agent_llm.auth.antigravity import AntigravityAuthResolver
 
             resolver = AntigravityAuthResolver(workspace=workspace_path)
             if resolver.resolve_credentials() is not None or auth_mgr.get_credential("antigravity") is not None:
                 provider = "antigravity"
-                model_name = explicit_model or "gemini-3.8-flash"
+                model_name = model_name or explicit_model or "gemini-3.8-flash"
             else:
                 provider = settings.default_provider or "openai"
 
@@ -646,13 +652,14 @@ def switch_llm_model(
     else:
         model_name = raw_model
         if not provider:
-            if model_name.startswith("gemini-"):
+            lowered = model_name.lower()
+            if lowered.startswith("gemini-"):
                 provider = "antigravity"
-            elif "deepseek" in model_name:
+            elif "deepseek" in lowered:
                 provider = "deepseek"
-            elif "gpt-" in model_name or "o1" in model_name or "o3" in model_name:
+            elif "gpt-" in lowered or "o1" in lowered or "o3" in lowered:
                 provider = "openai"
-            elif "claude-" in model_name:
+            elif "claude-" in lowered:
                 provider = "anthropic"
             else:
                 current_config = getattr(current_llm, "config", None)
